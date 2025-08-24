@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>合并转发</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col">
+    <div class="container mx-auto p-4 max-w-2xl">
+        <h1 class="text-2xl font-bold text-center mb-6">合并转发</h1>
+        <div id="loading" class="text-center text-gray-500">加载中...</div>
+        <div id="error" class="text-center text-red-500 hidden"></div>
+        <div id="chat-container" class="space-y-4 hidden">
+            <!-- 聊天消息将动态插入这里 -->
+        </div>
+    </div>
+    <script>
+        const chatContainer = document.getElementById("chat-container");
+        const loadingElement = document.getElementById("loading");
+        const errorElement = document.getElementById("error");
+        const urlParams = new URLSearchParams(window.location.search);
+        const chatId = urlParams.get("id");
+
+        async function fetchChatData() {
+            if (!chatId) {
+                errorElement.textContent = "缺少合并转发 ID";
+                errorElement.classList.remove("hidden");
+                loadingElement.classList.add("hidden");
+                return [];
+            }
+
+            try {
+                const response = await fetch(`/chat-data/${chatId}`);
+                if (!response.ok) {
+                    throw new Error(`HTTP 错误: ${response.status}`);
+                }
+                const chatData = await response.json();
+                return chatData;
+            } catch (error) {
+                console.error("获取数据失败:", error);
+                errorElement.textContent = "无法加载聊天记录，请稍后重试。";
+                errorElement.classList.remove("hidden");
+                return [];
+            } finally {
+                loadingElement.classList.add("hidden");
+            }
+        }
+
+        function escapeText(text) {
+            const div = document.createElement("div");
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // 处理文本中的换行符
+        function formatTextWithBreaks(text) {
+            return escapeText(text).replace(/\n/g, '<br>');
+        }
+
+        function formatTimestamp(timestamp) {
+            if (typeof timestamp === 'number') {
+                return new Date(timestamp * 1000).toLocaleString('zh-CN', {
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit'
+                });
+            }
+            return timestamp || '';
+        }
+
+        function renderMessageContent(messages, allMessages) {
+            const messageDiv = document.createElement("div");
+            messageDiv.className = "mt-1";
+            messages.forEach((block) => {
+                if (block.type === "text") {
+                    const span = document.createElement("span");
+                    span.className = "text-gray-700";
+                    span.innerHTML = formatTextWithBreaks(block.data.text);
+                    messageDiv.appendChild(span);
+                } else if (block.type === "image") {
+                    const img = document.createElement("img");
+                    img.src = block.data.url;
+                    img.alt = "消息图片";
+                    img.className = "block max-w-full h-auto rounded mx-1 my-1";
+                    messageDiv.appendChild(img);
+                } else if (block.type === "reply") {
+                    const repliedMsg = allMessages.find(m => m.message_id === block.data.id || m.id === block.data.id);
+                    if (repliedMsg) {
+                        const repliedText = (repliedMsg.message || [])
+                            .filter(m => m.type === "text")
+                            .map(m => formatTextWithBreaks(m.data.text))
+                            .join("");
+                        const replyDiv = document.createElement("div");
+                        replyDiv.className = "border-l-2 border-gray-300 pl-2 py-1 bg-gray-50 rounded mb-2";
+                        replyDiv.innerHTML = `
+                            <span class="text-sm font-semibold text-gray-600">${escapeText(repliedMsg.sender?.nickname || repliedMsg.nickname)}</span>
+                            <p class="text-sm text-gray-600">${repliedText}</p>
+                        `;
+                        messageDiv.appendChild(replyDiv);
+                    }
+                } else if (block.type === "forward") {
+                    const forwardDiv = document.createElement("details");
+                    forwardDiv.className = "mt-2 bg-gray-100 rounded-lg p-2 cursor-pointer";
+                    const summary = document.createElement("summary");
+                    summary.className = "text-gray-800 font-semibold";
+                    summary.textContent = "合并转发";
+                    forwardDiv.appendChild(summary);
+                    const forwardContent = renderForwardMessages(block.data.content, allMessages.concat(block.data.content));
+                    forwardDiv.appendChild(forwardContent);
+                    messageDiv.appendChild(forwardDiv);
+                } else {
+                    const unknownDiv = document.createElement("details");
+                    unknownDiv.className = "mt-2 bg-gray-100 rounded-lg p-2 cursor-pointer";
+                    const summary = document.createElement("summary");
+                    summary.className = "text-gray-800 font-semibold";
+                    summary.textContent = "暂不支持展示此条消息";
+                    unknownDiv.appendChild(summary);
+                    const pre = document.createElement("pre");
+                    pre.className = "text-sm text-gray-600 bg-white p-2 rounded mt-2";
+                    pre.textContent = JSON.stringify(block, null, 2);
+                    unknownDiv.appendChild(pre);
+                    messageDiv.appendChild(unknownDiv);
+                }
+            });
+            return messageDiv;
+        }
+
+        function renderForwardMessages(forwardMessages, allMessages) {
+            const forwardContainer = document.createElement("div");
+            forwardContainer.className = "space-y-2 mt-2";
+            forwardMessages.forEach((msg) => {
+                const msgDiv = document.createElement("div");
+                msgDiv.className = "bg-white rounded-lg p-2 shadow";
+                const headerDiv = document.createElement("div");
+                headerDiv.className = "flex items-center justify-between";
+                headerDiv.innerHTML = `
+                    <span class="font-semibold text-gray-800">${escapeText(msg.sender?.nickname || msg.nickname)}</span>
+                    <span class="text-sm text-gray-500">${formatTimestamp(msg.time)}</span>
+                `;
+                msgDiv.appendChild(headerDiv);
+                const contentDiv = renderMessageContent(msg.message || [], allMessages);
+                msgDiv.appendChild(contentDiv);
+                forwardContainer.appendChild(msgDiv);
+            });
+            return forwardContainer;
+        }
+
+        function renderChat(chatData) {
+            chatContainer.innerHTML = "";
+            if (chatData.length === 0) {
+                chatContainer.innerHTML = '<p class="text-center text-gray-500">暂无消息内容</p>';
+                return;
+            }
+            chatData.forEach((chat) => {
+                const chatElement = document.createElement("div");
+                chatElement.className = "flex items-start space-x-3 p-3 bg-white rounded-lg shadow";
+                chatElement.innerHTML = `
+                    <img src="${chat.avatar}" alt="${chat.nickname}" class="w-10 h-10 rounded-full">
+                    <div class="flex-1">
+                        <div class="flex items-center justify-between">
+                            <span class="font-semibold text-gray-800">${escapeText(chat.nickname)}</span>
+                            <span class="text-sm text-gray-500">${chat.timestamp}</span>
+                        </div>
+                    </div>
+                `;
+                const messageDiv = renderMessageContent(chat.message, chatData);
+                chatElement.querySelector(".flex-1").appendChild(messageDiv);
+                chatContainer.appendChild(chatElement);
+            });
+            chatContainer.classList.remove("hidden");
+        }
+
+        async function init() {
+            const chatData = await fetchChatData();
+            renderChat(chatData);
+        }
+
+        init();
+    </script>
+</body>
+</html>
