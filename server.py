@@ -8,6 +8,7 @@ import httpx
 import datetime
 import threading
 import logging
+from copy import deepcopy
 from flask import Flask, request, jsonify, send_file, abort
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
@@ -34,6 +35,96 @@ if ENABLE_CORS:
 # 确保目录存在
 os.makedirs(IMAGE_FOLDER, exist_ok=True)
 os.makedirs(DATA_FOLDER, exist_ok=True)
+
+
+def process_message_items(items, download_tasks):
+    """
+    递归处理消息段。
+
+    图片会被替换为本站地址并加入下载队列；合并转发消息中的节点会继续
+    递归处理，从而保证任意嵌套层级的图片都不会把上游临时 URL 暴露给前端。
+    """
+    if not isinstance(items, list):
+        return []
+
+    processed_items = []
+    for item in items:
+        if not isinstance(item, dict):
+            processed_items.append(deepcopy(item))
+            continue
+
+        processed_item = deepcopy(item)
+        item_type = item.get('type')
+        item_data = item.get('data')
+
+        if item_type == 'image' and isinstance(item_data, dict):
+            image_url = item_data.get('url', '')
+            if image_url:
+                image_uuid = str(uuid.uuid4())
+                processed_item['data']['url'] = f"{SERVER_URL}/image/{image_uuid}"
+                download_tasks.append((image_url, image_uuid))
+                logger.debug(f"添加图片下载任务: {image_uuid}")
+        elif item_type == 'forward' and isinstance(item_data, dict):
+            content = item_data.get('content')
+            if isinstance(content, list):
+                processed_item['data']['content'] = [
+                    process_forward_message(node, download_tasks)
+                    for node in content
+                ]
+
+        processed_items.append(processed_item)
+
+    return processed_items
+
+
+def process_forward_message(message, download_tasks):
+    """处理合并转发中的单个节点，并兼容 message/content 两种消息段字段。"""
+    if not isinstance(message, dict):
+        return deepcopy(message)
+
+    # 少数实现会直接把消息段放进 content，而不是再包一层节点。
+    if (
+        'type' in message
+        and 'data' in message
+        and 'message' not in message
+        and 'content' not in message
+    ):
+        return process_message_items([message], download_tasks)[0]
+
+    processed_message = deepcopy(message)
+    for content_key in ('message', 'content'):
+        if isinstance(message.get(content_key), list):
+            processed_message[content_key] = process_message_items(
+                message[content_key], download_tasks
+            )
+
+    # 嵌套节点沿用 time 字段，但值使用与顶层 timestamp 相同的格式。
+    if 'time' in message:
+        processed_message['time'] = format_timestamp(message['time'])
+    if 'timestamp' in message:
+        processed_message['timestamp'] = format_timestamp(message['timestamp'])
+
+    return processed_message
+
+
+def make_image_urls_absolute(value):
+    """递归补全所有层级的本站图片 URL，兼容历史保存的相对地址。"""
+    if isinstance(value, list):
+        for item in value:
+            make_image_urls_absolute(item)
+        return
+
+    if not isinstance(value, dict):
+        return
+
+    data = value.get('data')
+    if value.get('type') == 'image' and isinstance(data, dict):
+        url = data.get('url')
+        if isinstance(url, str) and url.startswith('/'):
+            data['url'] = f"{SERVER_URL}{url}"
+
+    for child in value.values():
+        make_image_urls_absolute(child)
 
 @app.route('/', methods=['GET'])
 def index():
@@ -101,33 +192,11 @@ def upload_chat_data(ori_id):
                 'timestamp': format_timestamp(msg.get('time', 0))
             }
             
-            # 处理消息内容
+            # 递归处理消息内容（包括嵌套合并转发中的图片和更深层转发）
             logger.debug(f"处理消息内容，共 {len(msg['message'])} 个元素")
-            for item_idx, item in enumerate(msg['message']):
-                logger.debug(f"处理消息元素 {item_idx+1}/{len(msg['message'])}, 类型: {item.get('type', 'unknown')}")
-                if item['type'] == 'image':
-                    # 为图片生成UUID
-                    image_uuid = str(uuid.uuid4())
-                    image_url = item['data'].get('url', '')
-                    logger.debug(f"发现图片，URL: {image_url[:30]}...")
-                    
-                    # 创建图片占位符，使用完整的服务器URL
-                    processed_item = {
-                        'type': 'image',
-                        'data': {
-                            'url': f"{SERVER_URL}/image/{image_uuid}"
-                        }
-                    }
-                    processed_msg['message'].append(processed_item)
-                    
-                    # 添加异步下载任务
-                    if image_url:
-                        logger.debug(f"添加图片下载任务: {image_uuid}")
-                        # 添加到下载队列
-                        download_tasks.append((image_url, image_uuid))
-                else:
-                    # 直接添加其他类型的消息
-                    processed_msg['message'].append(item)
+            processed_msg['message'] = process_message_items(
+                msg['message'], download_tasks
+            )
             
             processed_messages.append(processed_msg)
         
@@ -233,14 +302,8 @@ def get_chat_data(chat_uuid):
         with open(file_path, 'r', encoding='utf-8') as f:
             chat_data = json.load(f)
             
-        # 确保所有图片URL都是完整的服务器URL
-        for msg in chat_data:
-            for item in msg.get('message', []):
-                if item.get('type') == 'image' and 'url' in item.get('data', {}):
-                    url = item['data']['url']
-                    # 如果URL是相对路径，转换为绝对URL
-                    if url.startswith('/'):
-                        item['data']['url'] = f"{SERVER_URL}{url}"
+        # 确保所有层级的图片 URL 都是完整的服务器 URL
+        make_image_urls_absolute(chat_data)
     except Exception as e:
         logger.error(f"加载聊天数据失败: {str(e)}", exc_info=True)
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -386,9 +449,20 @@ def format_timestamp(timestamp):
     将Unix时间戳格式化为可读的日期时间字符串
     """
     try:
-        dt = datetime.datetime.fromtimestamp(timestamp)
+        if timestamp is None:
+            return ''
+
+        numeric_timestamp = timestamp
+        if isinstance(timestamp, str):
+            numeric_timestamp = float(timestamp.strip())
+
+        # 兼容部分实现返回的毫秒级 Unix 时间戳。
+        if abs(numeric_timestamp) >= 100_000_000_000:
+            numeric_timestamp /= 1000
+
+        dt = datetime.datetime.fromtimestamp(numeric_timestamp)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
-    except:
+    except (TypeError, ValueError, OSError, OverflowError):
         return str(timestamp)
 
 if __name__ == '__main__':

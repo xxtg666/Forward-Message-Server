@@ -59,15 +59,23 @@
         }
 
         function formatTimestamp(timestamp) {
-            if (typeof timestamp === 'number') {
-                return new Date(timestamp * 1000).toLocaleString('zh-CN', {
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit'
-                });
+            const numericTimestamp = typeof timestamp === 'number'
+                ? timestamp
+                : (typeof timestamp === 'string' && /^-?\d+(\.\d+)?$/.test(timestamp.trim())
+                    ? Number(timestamp)
+                    : null);
+
+            if (numericTimestamp !== null && Number.isFinite(numericTimestamp)) {
+                const milliseconds = Math.abs(numericTimestamp) >= 100000000000
+                    ? numericTimestamp
+                    : numericTimestamp * 1000;
+                const date = new Date(milliseconds);
+                if (Number.isNaN(date.getTime())) {
+                    return String(timestamp ?? '');
+                }
+                const pad = value => String(value).padStart(2, '0');
+                return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+                    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
             }
             return timestamp || '';
         }
@@ -109,7 +117,8 @@
                     summary.className = "text-gray-800 font-semibold";
                     summary.textContent = "合并转发";
                     forwardDiv.appendChild(summary);
-                    const forwardContent = renderForwardMessages(block.data.content, allMessages.concat(block.data.content));
+                    const nestedMessages = Array.isArray(block.data?.content) ? block.data.content : [];
+                    const forwardContent = renderForwardMessages(nestedMessages, allMessages.concat(nestedMessages));
                     forwardDiv.appendChild(forwardContent);
                     messageDiv.appendChild(forwardDiv);
                 } else {
@@ -132,17 +141,17 @@
         function renderForwardMessages(forwardMessages, allMessages) {
             const forwardContainer = document.createElement("div");
             forwardContainer.className = "space-y-2 mt-2";
-            forwardMessages.forEach((msg) => {
+            (forwardMessages || []).forEach((msg) => {
                 const msgDiv = document.createElement("div");
                 msgDiv.className = "bg-white rounded-lg p-2 shadow";
                 const headerDiv = document.createElement("div");
                 headerDiv.className = "flex items-center justify-between";
                 headerDiv.innerHTML = `
                     <span class="font-semibold text-gray-800">${escapeText(msg.sender?.nickname || msg.nickname)}</span>
-                    <span class="text-sm text-gray-500">${formatTimestamp(msg.time)}</span>
+                    <span class="text-sm text-gray-500">${escapeText(formatTimestamp(msg.timestamp ?? msg.time))}</span>
                 `;
                 msgDiv.appendChild(headerDiv);
-                const contentDiv = renderMessageContent(msg.message || [], allMessages);
+                const contentDiv = renderMessageContent(msg.message || msg.content || [], allMessages);
                 msgDiv.appendChild(contentDiv);
                 forwardContainer.appendChild(msgDiv);
             });
@@ -163,7 +172,7 @@
                     <div class="flex-1">
                         <div class="flex items-center justify-between">
                             <span class="font-semibold text-gray-800">${escapeText(chat.nickname)}</span>
-                            <span class="text-sm text-gray-500">${chat.timestamp}</span>
+                            <span class="text-sm text-gray-500">${escapeText(formatTimestamp(chat.timestamp ?? chat.time))}</span>
                         </div>
                     </div>
                 `;

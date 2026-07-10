@@ -1,6 +1,3 @@
-> [!NOTE]
-> 本项目由 Claude 4 Sonnet 编写。
-
 # Forward Message Server
 
 一个用于处理QQ合并转发消息的服务器，支持消息数据的上传、存储和展示，**需要配合 [nonebot-plugin-discord-message-bridge](https://github.com/xxtg666/nonebot-plugin-discord-message-bridge) 使用**。
@@ -8,7 +5,9 @@
 ## 功能特性
 
 - ✅ 合并转发消息数据的上传和存储
+- ✅ 任意层级嵌套合并转发的递归展示
 - ✅ 图片自动下载和本地存储
+- ✅ 嵌套消息时间格式统一
 - ✅ 消息数据的JSON格式化和展示
 - ✅ RESTful API接口
 - ✅ CORS跨域支持
@@ -176,10 +175,11 @@ python server.py
 
 ### 1. 图片处理
 
-- 自动下载消息中的图片到本地
+- 自动下载消息（包括嵌套合并转发）中的图片到本地
 - 支持多种图片格式（JPG、PNG、GIF、WebP）
 - 使用UUID重命名图片文件，避免冲突
 - 后台异步下载，不阻塞上传响应
+- 嵌套层级中的临时图片 URL 同样会替换为服务器本地 URL
 
 ### 2. 数据存储
 
