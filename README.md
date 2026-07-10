@@ -11,7 +11,7 @@
 - ✅ 消息数据的JSON格式化和展示
 - ✅ RESTful API接口
 - ✅ CORS跨域支持
-- ✅ 后台异步图片下载
+- ✅ 固定 worker 队列后台下载图片，上传接口不等待网络请求
 - ✅ 页面、映射、聊天数据和图片的 HTTP 公共缓存
 - ✅ 完整的日志记录
 
@@ -94,7 +94,7 @@ python server.py
 
 ### 3. 获取聊天数据
 
-**GET** `/chat-data/<chat_uuid>`
+**GET** `/chat-data/<chat_uuid>.json`
 
 - **描述**: 获取格式化的聊天数据
 - **参数**: 
@@ -179,7 +179,8 @@ python server.py
 - 自动下载消息（包括嵌套合并转发）中的图片到本地
 - 支持多种图片格式（JPG、PNG、GIF、WebP）
 - 使用UUID重命名图片文件，避免冲突
-- 后台异步下载，不阻塞上传响应
+- 上传响应发送完成后才将图片任务放入内存队列，不等待任何图片网络请求
+- 固定数量 worker 复用 HTTP 连接池，避免大量图片时创建大量线程
 - 嵌套层级中的临时图片 URL 同样会替换为服务器本地 URL
 
 ### 2. 数据存储
@@ -216,3 +217,27 @@ python server.py
 1. 确保服务器有足够的存储空间用于图片和数据文件
 2. 根据实际部署环境修改 `config.py` 中的 `SERVER_URL`
 3. 生产环境建议使用 Nginx 等反向代理服务器
+
+## Cloudflare 缓存配置
+
+源站会为所有成功的公开 GET 响应返回：
+
+```http
+Cache-Control: public, immutable
+CDN-Cache-Control: public, max-age=31536000, immutable
+Cloudflare-CDN-Cache-Control: public, max-age=31536000, immutable
+```
+
+浏览器缓存头不设置时间上限；Cloudflare 边缘缓存使用一年 TTL，因为
+Cloudflare 不支持真正无限的 Edge TTL。聊天数据使用 `.json` 后缀，同时
+继续兼容历史无后缀 URL；图片格式由真实下载结果决定，不伪造扩展名。
+
+Cloudflare 默认不会缓存 HTML 和部分动态路径。请在 Cloudflare 控制台创建
+一条 **Cache Rule**，否则响应仍可能显示 `CF-Cache-Status: DYNAMIC`：
+
+1. 条件设置为请求方法等于 `GET`，并匹配 `/`、`/mapping/`、
+   `/chat-data/` 或 `/image/`。
+2. 将 **Cache eligibility** 设置为 **Eligible for cache**。
+3. Edge TTL 选择遵循源站缓存控制头，不要选择 Bypass cache。
+4. 保存并部署规则后，首次请求应为 `MISS`，再次请求应为 `HIT` 或
+   `REVALIDATED`，而不是 `DYNAMIC`。

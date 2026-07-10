@@ -8,6 +8,7 @@ import httpx
 import datetime
 import threading
 import logging
+import queue
 from copy import deepcopy
 from flask import Flask, request, jsonify, send_file, abort
 from flask_cors import CORS
@@ -30,17 +31,45 @@ app = Flask(__name__)
 
 # 启用CORS，允许所有域的跨域请求
 if ENABLE_CORS:
-    CORS(app)
+    CORS(app, send_wildcard=True)
 
 # 确保目录存在
 os.makedirs(IMAGE_FOLDER, exist_ok=True)
 os.makedirs(DATA_FOLDER, exist_ok=True)
 
+# 使用应用级无界队列解耦上传请求和图片网络下载。
+image_download_queue = queue.Queue()
+image_index_lock = threading.Lock()
+download_workers_lock = threading.Lock()
+download_workers = []
+
 
 def set_public_cache(response):
-    """为公开 GET 资源设置统一的浏览器和共享代理缓存策略。"""
+    """为浏览器和 Cloudflare 等共享 CDN 设置公开持久缓存策略。"""
     response.headers['Cache-Control'] = 'public, immutable'
+    cdn_cache_control = (
+        f'public, max-age={CDN_CACHE_MAX_AGE}, immutable'
+    )
+    response.headers['CDN-Cache-Control'] = cdn_cache_control
+    response.headers['Cloudflare-CDN-Cache-Control'] = cdn_cache_control
     return response
+
+
+def enqueue_tasks_after_response(response, tasks):
+    """注册严格执行一次的响应关闭回调，避免重复 close 导致重复下载。"""
+    queued_tasks = tuple(tasks)
+    callback_lock = threading.Lock()
+    callback_finished = False
+
+    def enqueue_once():
+        nonlocal callback_finished
+        with callback_lock:
+            if callback_finished:
+                return
+            callback_finished = True
+        enqueue_download_tasks(queued_tasks)
+
+    response.call_on_close(enqueue_once)
 
 
 def process_message_items(items, download_tasks):
@@ -59,9 +88,15 @@ def process_message_items(items, download_tasks):
             processed_items.append(deepcopy(item))
             continue
 
-        processed_item = deepcopy(item)
         item_type = item.get('type')
         item_data = item.get('data')
+
+        # 转发节点可能包含很大的后代树，先深拷贝再递归会反复复制整棵子树。
+        if item_type == 'forward' and isinstance(item_data, dict):
+            processed_item = dict(item)
+            processed_item['data'] = dict(item_data)
+        else:
+            processed_item = deepcopy(item)
 
         if item_type == 'image' and isinstance(item_data, dict):
             image_url = item_data.get('url', '')
@@ -69,7 +104,6 @@ def process_message_items(items, download_tasks):
                 image_uuid = str(uuid.uuid4())
                 processed_item['data']['url'] = f"{SERVER_URL}/image/{image_uuid}"
                 download_tasks.append((image_url, image_uuid))
-                logger.debug(f"添加图片下载任务: {image_uuid}")
         elif item_type == 'forward' and isinstance(item_data, dict):
             content = item_data.get('content')
             if isinstance(content, list):
@@ -195,7 +229,7 @@ def upload_chat_data(ori_id):
         save_id_mapping(ori_id, chat_uuid)
         logger.info(f"保存ID映射: {ori_id} -> {chat_uuid}")
         
-        # 处理消息数据，下载图片并重写消息格式
+        # 处理消息数据、重写本地图片 URL，并收集后台下载任务
         processed_messages = []
         download_tasks = []  # 存储异步下载任务
         
@@ -223,24 +257,22 @@ def upload_chat_data(ori_id):
             json.dump(processed_messages, f, ensure_ascii=False, indent=2)
         logger.debug(f"文件保存成功: {json_path}")
         
-        # 启动后台线程处理所有下载任务
-        if download_tasks:
-            logger.info(f"启动后台线程处理 {len(download_tasks)} 个下载任务")
-            bg_thread = threading.Thread(
-                target=process_download_tasks,
-                args=(download_tasks,),
-                daemon=True
-            )
-            bg_thread.start()
-            logger.debug("后台线程已启动")
-        
-        logger.info("上传处理完成，返回成功响应")
-        return jsonify({
+        response = jsonify({
             "status": "success",
             "chat_uuid": chat_uuid,
             "message": "Chat data uploaded and processed successfully",
-            "chat_data_url": f"{SERVER_URL}/chat-data/{chat_uuid}"
+            "chat_data_url": f"{SERVER_URL}/chat-data/{chat_uuid}.json"
         })
+
+        # WSGI 完成响应发送后才入队，图片网络请求不进入上传请求生命周期。
+        if download_tasks:
+            enqueue_tasks_after_response(response, download_tasks)
+
+        logger.info(
+            f"上传处理完成，立即返回响应；发送后入队图片任务: "
+            f"{len(download_tasks)}"
+        )
+        return response
         
     except Exception as e:
         logger.error(f"上传处理异常: {str(e)}", exc_info=True)
@@ -263,7 +295,7 @@ def get_mapping(ori_id):
             "status": "success",
             "ori_id": ori_id,
             "chat_uuid": chat_uuid,
-            "chat_data_url": f"{SERVER_URL}/chat-data/{chat_uuid}"
+            "chat_data_url": f"{SERVER_URL}/chat-data/{chat_uuid}.json"
         })
         set_public_cache(response)
         response.add_etag()
@@ -272,18 +304,51 @@ def get_mapping(ori_id):
         logger.warning(f"未找到ID映射: {ori_id}")
         return jsonify({"status": "error", "message": "Mapping not found"}), 404
 
-def process_download_tasks(tasks):
-    """
-    在后台线程中处理所有下载任务
-    """
-    logger.info(f"后台线程开始处理 {len(tasks)} 个下载任务")
-    for image_url, image_uuid in tasks:
-        try:
-            logger.debug(f"开始下载图片: {image_uuid}")
-            download_image(image_url, image_uuid)
-            logger.debug(f"图片下载完成: {image_uuid}")
-        except Exception as e:
-            logger.error(f"图片下载失败: {image_uuid}, 错误: {str(e)}")
+def image_download_worker(worker_number):
+    """持续消费图片下载队列；单个任务失败不会终止 worker。"""
+    logger.info(f"图片下载 worker {worker_number} 已启动")
+    with httpx.Client() as client:
+        while True:
+            image_url, image_uuid = image_download_queue.get()
+            try:
+                download_image(image_url, image_uuid, client=client)
+            except Exception as e:
+                logger.error(
+                    f"图片下载 worker {worker_number} 处理任务失败: "
+                    f"{image_uuid}, 错误: {str(e)}",
+                    exc_info=True,
+                )
+            finally:
+                image_download_queue.task_done()
+
+
+def ensure_download_workers_started():
+    """确保当前进程拥有配置数量的后台 worker。"""
+    with download_workers_lock:
+        alive_workers = [worker for worker in download_workers if worker.is_alive()]
+        download_workers[:] = alive_workers
+        worker_count = max(1, int(IMAGE_DOWNLOAD_WORKERS))
+        for worker_number in range(len(alive_workers) + 1, worker_count + 1):
+            worker = threading.Thread(
+                target=image_download_worker,
+                args=(worker_number,),
+                name=f"image-download-{worker_number}",
+                daemon=True,
+            )
+            worker.start()
+            download_workers.append(worker)
+
+
+def enqueue_download_tasks(tasks):
+    """将图片任务快速放入无界内存队列，不执行任何网络请求。"""
+    ensure_download_workers_started()
+    for task in tasks:
+        image_download_queue.put_nowait(task)
+    logger.info(
+        f"已加入 {len(tasks)} 个图片下载任务，当前队列长度: "
+        f"{image_download_queue.qsize()}"
+    )
+
 
 @app.route('/image/<image_uuid>', methods=['GET'])
 def get_image(image_uuid):
@@ -291,14 +356,14 @@ def get_image(image_uuid):
     获取图片的接口
     """
     logger.debug(f"请求图片: {image_uuid}")
-    
+
     # 从文件中查找图片路径
     image_path = find_image_path(image_uuid)
-    
+
     if not image_path or not os.path.exists(image_path):
         logger.warning(f"图片未找到: {image_uuid}，返回404")
         abort(404)  # 直接返回404状态码
-    
+
     logger.debug(f"返回图片: {image_uuid}")
     response = send_file(
         image_path,
@@ -307,31 +372,33 @@ def get_image(image_uuid):
     )
     return set_public_cache(response)
 
+
 @app.route('/chat-data/<chat_uuid>', methods=['GET'])
+@app.route('/chat-data/<chat_uuid>.json', methods=['GET'])
 def get_chat_data(chat_uuid):
     """
     获取合并转发消息的接口
     返回格式参考 chat_data.json
     """
     logger.debug(f"请求聊天数据: {chat_uuid}")
-    
+
     # 从文件中加载聊天数据
     file_path = os.path.join(DATA_FOLDER, f"{chat_uuid}.json")
     if not os.path.exists(file_path):
         logger.warning(f"聊天数据未找到: {chat_uuid}")
         return jsonify({"status": "error", "message": "Chat data not found"}), 404
-    
+
     try:
         logger.debug(f"从文件加载聊天数据: {file_path}")
         with open(file_path, 'r', encoding='utf-8') as f:
             chat_data = json.load(f)
-            
+
         # 确保所有层级的图片 URL 都是完整的服务器 URL
         make_image_urls_absolute(chat_data)
     except Exception as e:
         logger.error(f"加载聊天数据失败: {str(e)}", exc_info=True)
         return jsonify({"status": "error", "message": str(e)}), 500
-    
+
     # 设置响应头，确保JavaScript可以正确读取
     logger.debug(f"返回聊天数据: {chat_uuid}")
     response = app.response_class(
@@ -344,16 +411,20 @@ def get_chat_data(chat_uuid):
     # CORS头部已由flask-cors自动添加
     return response.make_conditional(request)
 
-def download_image(url, image_uuid):
+
+def download_image(url, image_uuid, client=None):
     """
-    下载图片并保存到本地，添加超时保护，使用 httpx
+    下载图片并保存到本地，添加超时保护，使用 httpx。
+    传入 client 时复用 worker 的连接池。
     """
 
+    if client is None:
+        with httpx.Client() as owned_client:
+            return download_image(url, image_uuid, client=owned_client)
+
     try:
-        # 使用 httpx 发起请求，设置超时
-        with httpx.Client() as client:
-            response = client.get(url, timeout=IMAGE_DOWNLOAD_TIMEOUT)
-            response.raise_for_status()  # 检查响应状态，非 200 会抛出异常
+        response = client.get(url, timeout=IMAGE_DOWNLOAD_TIMEOUT)
+        response.raise_for_status()  # 检查响应状态，非 200 会抛出异常
 
         # 从内容类型确定文件扩展名
         content_type = response.headers.get('Content-Type', '')
@@ -388,27 +459,27 @@ def download_image(url, image_uuid):
     except Exception as e:
         logger.error(f"图片下载异常: {str(e)}", exc_info=True)
 
+
 def save_image_index(image_uuid, image_path):
     """
     保存图片UUID和路径的映射到文件
     """
     try:
-        # 读取现有索引
-        image_index = {}
-        if os.path.exists(IMAGE_INDEX_FILE):
-            with open(IMAGE_INDEX_FILE, 'r', encoding='utf-8') as f:
-                try:
-                    image_index = json.load(f)
-                except json.JSONDecodeError:
-                    logger.warning("图片索引文件损坏，重新创建")
-                    image_index = {}
-        
-        # 更新索引
-        image_index[image_uuid] = image_path
-        
-        # 写回文件
-        with open(IMAGE_INDEX_FILE, 'w', encoding='utf-8') as f:
-            json.dump(image_index, f, ensure_ascii=False, indent=2)
+        # 多个下载 worker 可能同时完成，索引的读改写必须串行执行。
+        with image_index_lock:
+            image_index = {}
+            if os.path.exists(IMAGE_INDEX_FILE):
+                with open(IMAGE_INDEX_FILE, 'r', encoding='utf-8') as f:
+                    try:
+                        image_index = json.load(f)
+                    except json.JSONDecodeError:
+                        logger.warning("图片索引文件损坏，重新创建")
+                        image_index = {}
+
+            image_index[image_uuid] = image_path
+
+            with open(IMAGE_INDEX_FILE, 'w', encoding='utf-8') as f:
+                json.dump(image_index, f, ensure_ascii=False, indent=2)
             
         logger.debug(f"图片索引已更新: {image_uuid} -> {image_path}")
     except Exception as e:
@@ -421,10 +492,11 @@ def find_image_path(image_uuid):
     # 首先检查索引文件
     if os.path.exists(IMAGE_INDEX_FILE):
         try:
-            with open(IMAGE_INDEX_FILE, 'r', encoding='utf-8') as f:
-                image_index = json.load(f)
-                if image_uuid in image_index:
-                    return image_index[image_uuid]
+            with image_index_lock:
+                with open(IMAGE_INDEX_FILE, 'r', encoding='utf-8') as f:
+                    image_index = json.load(f)
+                    if image_uuid in image_index:
+                        return image_index[image_uuid]
         except Exception as e:
             logger.error(f"读取图片索引失败: {str(e)}", exc_info=True)
     
@@ -490,6 +562,11 @@ def format_timestamp(timestamp):
         return dt.strftime("%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError, OSError, OverflowError):
         return str(timestamp)
+
+
+# 应用启动时预先创建固定 worker；fork 后首次入队会再次检查并补齐当前进程的 worker。
+ensure_download_workers_started()
+
 
 if __name__ == '__main__':
     # 启动服务器

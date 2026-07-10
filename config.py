@@ -17,6 +17,8 @@ MAPPING_FILE = os.path.join(UPLOAD_FOLDER, 'id_mapping.json')
 
 # 图片下载配置
 IMAGE_DOWNLOAD_TIMEOUT = 30  # 图片下载超时时间（秒）
+IMAGE_DOWNLOAD_WORKERS = 4  # 每个服务进程的固定后台下载 worker 数量
+CDN_CACHE_MAX_AGE = 31536000  # Cloudflare 等共享 CDN 的边缘缓存时间（秒）
 
 # 日志配置
 LOG_LEVEL = "DEBUG"  # 日志级别
