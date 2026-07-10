@@ -37,6 +37,12 @@ os.makedirs(IMAGE_FOLDER, exist_ok=True)
 os.makedirs(DATA_FOLDER, exist_ok=True)
 
 
+def set_public_cache(response):
+    """为公开 GET 资源设置统一的浏览器和共享代理缓存策略。"""
+    response.headers['Cache-Control'] = 'public, immutable'
+    return response
+
+
 def process_message_items(items, download_tasks):
     """
     递归处理消息段。
@@ -150,7 +156,12 @@ def index():
     """
     logger.debug("请求主页面")
     try:
-        return send_file('index.html')
+        response = send_file(
+            'index.html',
+            conditional=True,
+            etag=True,
+        )
+        return set_public_cache(response)
     except Exception as e:
         logger.error(f"返回主页面失败: {str(e)}", exc_info=True)
         return jsonify({"status": "error", "message": "Page not found"}), 404
@@ -248,12 +259,15 @@ def get_mapping(ori_id):
     if ori_id in mapping:
         chat_uuid = mapping[ori_id]
         logger.debug(f"找到ID映射: {ori_id} -> {chat_uuid}")
-        return jsonify({
+        response = jsonify({
             "status": "success",
             "ori_id": ori_id,
             "chat_uuid": chat_uuid,
             "chat_data_url": f"{SERVER_URL}/chat-data/{chat_uuid}"
         })
+        set_public_cache(response)
+        response.add_etag()
+        return response.make_conditional(request)
     else:
         logger.warning(f"未找到ID映射: {ori_id}")
         return jsonify({"status": "error", "message": "Mapping not found"}), 404
@@ -286,7 +300,12 @@ def get_image(image_uuid):
         abort(404)  # 直接返回404状态码
     
     logger.debug(f"返回图片: {image_uuid}")
-    return send_file(image_path)
+    response = send_file(
+        image_path,
+        conditional=True,
+        etag=True,
+    )
+    return set_public_cache(response)
 
 @app.route('/chat-data/<chat_uuid>', methods=['GET'])
 def get_chat_data(chat_uuid):
@@ -320,8 +339,10 @@ def get_chat_data(chat_uuid):
         status=200,
         mimetype='application/json'
     )
+    set_public_cache(response)
+    response.add_etag()
     # CORS头部已由flask-cors自动添加
-    return response
+    return response.make_conditional(request)
 
 def download_image(url, image_uuid):
     """

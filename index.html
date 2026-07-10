@@ -431,8 +431,7 @@
         let layoutFrame = 0;
         let edgeSequence = 0;
         let highestNodeZ = 10;
-        const nodePositionStorageKey = `forward-message-node-positions:${chatId || "default"}`;
-        let manualNodePositions = loadManualNodePositions();
+        let manualNodePositions = {};
 
         function loadPreferredViewMode() {
             try {
@@ -449,23 +448,6 @@
                 localStorage.setItem(viewStorageKey, mode);
             } catch (error) {
                 console.debug("无法保存展示偏好:", error);
-            }
-        }
-
-        function loadManualNodePositions() {
-            try {
-                const stored = JSON.parse(localStorage.getItem(nodePositionStorageKey) || "{}");
-                return stored && typeof stored === "object" ? stored : {};
-            } catch (error) {
-                return {};
-            }
-        }
-
-        function saveManualNodePositions() {
-            try {
-                localStorage.setItem(nodePositionStorageKey, JSON.stringify(manualNodePositions));
-            } catch (error) {
-                console.debug("无法保存节点位置:", error);
             }
         }
 
@@ -933,7 +915,6 @@
                     if (dragHandle.hasPointerCapture(event.pointerId)) {
                         dragHandle.releasePointerCapture(event.pointerId);
                     }
-                    saveManualNodePositions();
                     requestBranchLayout();
                 };
 
@@ -945,7 +926,6 @@
 
         function resetNodeLayout() {
             manualNodePositions = {};
-            saveManualNodePositions();
             document.querySelectorAll(".forward-content").forEach((panel) => {
                 panel.dataset.layoutMode = "auto";
                 panel.style.zIndex = "";
