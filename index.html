@@ -5,22 +5,469 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>合并转发</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        :root {
+            --root-column-width: 30rem;
+            --branch-column-width: 22rem;
+            --branch-column-gap: 3.5rem;
+            --connector-color: rgba(75, 85, 99, 0.48);
+            --connector-active: rgba(37, 99, 235, 0.82);
+        }
+
+        * { box-sizing: border-box; }
+        button, summary { -webkit-tap-highlight-color: transparent; }
+        button:focus-visible, summary:focus-visible {
+            outline: 2px solid #2563eb;
+            outline-offset: 2px;
+        }
+
+        #app-shell { transition: max-width 180ms ease; }
+        #settings-menu.hidden, #chat-container.hidden, #loading.hidden,
+        #error.hidden, .hidden { display: none !important; }
+        #settings-menu {
+            position: fixed;
+            top: 1rem;
+            right: 1rem;
+            z-index: 2000;
+        }
+        #settings-menu > summary {
+            display: grid;
+            width: 2.5rem;
+            height: 2.5rem;
+            place-items: center;
+            border: 1px solid #d1d5db;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.96);
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
+            color: #4b5563;
+            cursor: pointer;
+            font-size: 1.2rem;
+            list-style: none;
+        }
+        #settings-menu > summary::-webkit-details-marker { display: none; }
+        #settings-menu > summary:hover { color: #111827; background: #fff; }
+        .settings-panel {
+            position: absolute;
+            top: calc(100% + 0.5rem);
+            right: 0;
+            width: 13.5rem;
+            border: 1px solid #e5e7eb;
+            border-radius: 0.75rem;
+            padding: 0.65rem;
+            background: rgba(255, 255, 255, 0.98);
+            box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+        }
+        .settings-label {
+            margin: 0.15rem 0 0.45rem;
+            color: #6b7280;
+            font-size: 0.72rem;
+            font-weight: 600;
+        }
+        .settings-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem; }
+        .toolbar-button {
+            border: 1px solid #d1d5db;
+            background: #fff;
+            color: #4b5563;
+            border-radius: 0.5rem;
+            padding: 0.38rem 0.7rem;
+            font-size: 0.8rem;
+            line-height: 1.2;
+            transition: background-color 120ms ease, color 120ms ease,
+                border-color 120ms ease, box-shadow 120ms ease;
+            width: 100%;
+        }
+        .toolbar-button:hover:not(:disabled) {
+            border-color: #9ca3af;
+            background: #f9fafb;
+            color: #111827;
+        }
+        .toolbar-button[aria-pressed="true"] {
+            border-color: #4f46e5;
+            background: #eef2ff;
+            color: #3730a3;
+            box-shadow: inset 0 0 0 1px rgba(79, 70, 229, 0.12);
+        }
+        .toolbar-button:disabled { cursor: not-allowed; opacity: 0.45; }
+
+        #branch-viewport { overflow: visible; }
+        #branch-stage { position: relative; min-height: 1px; }
+        #connector-layer {
+            display: none;
+            position: absolute;
+            inset: 0;
+            z-index: 1000;
+            overflow: visible;
+            pointer-events: none;
+        }
+        #chat-container { position: relative; z-index: 2; }
+
+        .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+        .message-image-wrap { margin: 0.3rem 0.25rem; }
+        .image-button {
+            display: block;
+            max-width: 100%;
+            border: 0;
+            border-radius: 0.5rem;
+            padding: 0;
+            background: transparent;
+            cursor: zoom-in;
+            overflow: hidden;
+        }
+        .message-image {
+            display: block;
+            width: auto;
+            max-width: 100%;
+            max-height: 32rem;
+            object-fit: contain;
+        }
+        .image-error {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            width: fit-content;
+            min-height: 2.5rem;
+            border: 1px dashed #d1d5db;
+            border-radius: 0.5rem;
+            padding: 0.55rem 0.7rem;
+            background: #f9fafb;
+            color: #6b7280;
+            font-size: 0.8rem;
+        }
+        .image-retry {
+            border: 0;
+            background: transparent;
+            color: #4f46e5;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        .forward-details { transition: background-color 120ms ease; }
+        .forward-summary {
+            display: list-item;
+            min-height: 1.65rem;
+            color: #1f2937;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        .forward-connector-port { display: none; }
+        .forward-content { margin-top: 0.5rem; }
+        .nested-message + .nested-message { margin-top: 0.5rem; }
+
+        body[data-view="branch"] #app-shell { max-width: none; }
+        body[data-view="branch"] #branch-viewport {
+            overflow-x: clip;
+            overflow-y: visible;
+            padding: 0.25rem 0.25rem 1rem;
+        }
+        body[data-view="branch"] #branch-stage { width: 100%; min-width: 0; }
+        body[data-view="branch"] #chat-container {
+            position: absolute;
+            width: var(--root-column-width);
+        }
+        body[data-view="branch"] #connector-layer { display: block; }
+        body[data-view="branch"] .forward-content {
+            position: absolute;
+            z-index: 10;
+            width: var(--branch-column-width);
+            margin: 0;
+            border: 1px solid #d1d5db;
+            border-radius: 0.75rem;
+            padding: 0.4rem;
+            background: rgba(249, 250, 251, 0.98);
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+        }
+        body[data-view="branch"] .nested-message {
+            border: 1px solid #e5e7eb;
+            box-shadow: none;
+        }
+        body[data-view="branch"] .forward-details:not([open]) > .forward-content {
+            display: none;
+        }
+        body[data-view="branch"] .forward-summary {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+            width: 100%;
+            min-height: 2rem;
+            border: 1px solid #c7d2fe;
+            border-radius: 0.55rem;
+            padding: 0.32rem 0.45rem 0.32rem 0.6rem;
+            background: #f5f5ff;
+            color: #4338ca;
+            list-style: none;
+            transition: background-color 120ms ease, border-color 120ms ease,
+                color 120ms ease;
+        }
+        body[data-view="branch"] .forward-connector-port {
+            position: absolute;
+            top: 50%;
+            right: -0.32rem;
+            display: block;
+            width: 0.58rem;
+            height: 0.58rem;
+            border: 2px solid #eef2ff;
+            border-radius: 9999px;
+            background: #818cf8;
+            box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.24);
+            opacity: 0.42;
+            transform: translateY(-50%) scale(0.82);
+            transition: opacity 120ms ease, transform 120ms ease,
+                background-color 120ms ease;
+        }
+        body[data-view="branch"] .forward-details[data-connection-side="left"]
+            > .forward-summary .forward-connector-port {
+            right: auto;
+            left: -0.32rem;
+        }
+        body[data-view="branch"] .forward-details[open]
+            > .forward-summary .forward-connector-port {
+            background: #4f46e5;
+            opacity: 1;
+            transform: translateY(-50%) scale(1);
+        }
+        body[data-view="branch"] .forward-summary::-webkit-details-marker { display: none; }
+        body[data-view="branch"] .forward-summary:hover {
+            border-color: #a5b4fc;
+            background: #eef2ff;
+        }
+        body[data-view="branch"] .forward-details[open] > .forward-summary {
+            border-color: #818cf8;
+            background: #e8edff;
+            color: #3730a3;
+        }
+        .node-window-bar {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            min-height: 1.6rem;
+            margin: -0.1rem -0.05rem 0.35rem;
+            border-bottom: 1px solid #e5e7eb;
+            padding: 0 0.2rem 0.3rem;
+            color: #6b7280;
+            font-size: 0.7rem;
+            user-select: none;
+        }
+        body[data-view="branch"] .node-window-bar { display: flex; }
+        .node-drag-handle {
+            display: flex;
+            flex: 1;
+            align-items: center;
+            gap: 0.35rem;
+            cursor: grab;
+        }
+        .node-drag-handle:active, .forward-content.is-dragging .node-drag-handle {
+            cursor: grabbing;
+        }
+        .node-grip { color: #9ca3af; letter-spacing: -0.08rem; }
+        .node-close {
+            display: grid;
+            width: 1.25rem;
+            height: 1.25rem;
+            place-items: center;
+            border: 0;
+            border-radius: 9999px;
+            background: transparent;
+            color: #6b7280;
+            cursor: pointer;
+            font-size: 1rem;
+            line-height: 1;
+        }
+        .node-close:hover { background: #e5e7eb; color: #111827; }
+        .node-window-connector-port { display: none; }
+        body[data-view="branch"] .node-window-connector-port {
+            position: absolute;
+            top: 0.88rem;
+            left: -0.34rem;
+            display: block;
+            width: 0.62rem;
+            height: 0.62rem;
+            border: 2px solid #f9fafb;
+            border-radius: 9999px;
+            background: #6b7280;
+            box-shadow: 0 0 0 1px rgba(75, 85, 99, 0.28);
+            transform: translateY(-50%);
+            transition: background-color 120ms ease, transform 120ms ease;
+        }
+        body[data-view="branch"] .forward-content[data-connection-side="right"]
+            > .node-window-connector-port {
+            right: -0.34rem;
+            left: auto;
+        }
+        body[data-view="branch"] .forward-content.edge-active
+            > .node-window-connector-port {
+            background: #2563eb;
+            transform: translateY(-50%) scale(1.12);
+        }
+        body[data-view="branch"] .forward-details.edge-active > .forward-summary,
+        body[data-view="branch"] .forward-content.edge-active {
+            color: #1d4ed8;
+        }
+        body[data-view="branch"] .forward-content.edge-active {
+            border-color: #93c5fd;
+        }
+        .connector-path {
+            fill: none;
+            stroke: var(--connector-color);
+            stroke-width: 1.6;
+            vector-effect: non-scaling-stroke;
+            transition: stroke 120ms ease, stroke-width 120ms ease;
+        }
+        .connector-node {
+            fill: #6b7280;
+            transition: fill 120ms ease, r 120ms ease;
+        }
+        .connector-edge.is-active .connector-path {
+            stroke: var(--connector-active);
+            stroke-width: 2.4;
+        }
+        .connector-edge.is-active .connector-node { fill: #2563eb; }
+
+        #image-lightbox {
+            width: min(94vw, 80rem);
+            max-width: none;
+            max-height: 92vh;
+            border: 0;
+            border-radius: 0.8rem;
+            padding: 2.75rem 1rem 1rem;
+            background: rgba(17, 24, 39, 0.97);
+            color: #fff;
+        }
+        #image-lightbox::backdrop { background: rgba(0, 0, 0, 0.76); }
+        #lightbox-image { display: block; max-width: 100%; max-height: 82vh; margin: auto; }
+        #lightbox-close {
+            position: absolute;
+            top: 0.55rem;
+            right: 0.75rem;
+            width: 2rem;
+            height: 2rem;
+            border: 0;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.12);
+            color: #fff;
+            cursor: pointer;
+            font-size: 1.25rem;
+        }
+        #lightbox-status { margin-top: 0.5rem; text-align: center; color: #d1d5db; }
+
+        @media (max-width: 767px) {
+            :root { --root-column-width: 100%; }
+            #app-shell { padding-left: 0.75rem; padding-right: 0.75rem; }
+            #settings-menu { top: 0.65rem; right: 0.65rem; }
+            .nested-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.1rem;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
+        }
+    </style>
 </head>
-<body class="bg-gray-100 min-h-screen flex flex-col">
-    <div class="container mx-auto p-4 max-w-2xl">
+<body class="bg-gray-100 min-h-screen flex flex-col" data-view="inline">
+    <main id="app-shell" class="container mx-auto p-4 max-w-2xl w-full">
         <h1 class="text-2xl font-bold text-center mb-6">合并转发</h1>
+        <details id="settings-menu" class="hidden">
+            <summary aria-label="打开显示设置" title="显示设置">⚙</summary>
+            <div class="settings-panel" aria-label="聊天记录显示设置">
+                <p class="settings-label">展示方式</p>
+                <div class="settings-actions" role="group" aria-label="展示方式">
+                    <button id="inline-view-button" type="button" class="toolbar-button" aria-pressed="true">纵向</button>
+                    <button id="branch-view-button" type="button" class="toolbar-button" aria-pressed="false">分支</button>
+                </div>
+                <p class="settings-label mt-3">合并转发</p>
+                <div class="settings-actions" role="group" aria-label="合并转发展开状态">
+                    <button id="expand-all-button" type="button" class="toolbar-button">展开全部</button>
+                    <button id="collapse-all-button" type="button" class="toolbar-button">收起全部</button>
+                </div>
+                <button id="reset-layout-button" type="button" class="toolbar-button mt-2">恢复自动布局</button>
+                <p id="view-status" class="mt-2 text-xs text-gray-500" aria-live="polite"></p>
+            </div>
+        </details>
         <div id="loading" class="text-center text-gray-500">加载中...</div>
         <div id="error" class="text-center text-red-500 hidden"></div>
-        <div id="chat-container" class="space-y-4 hidden">
-            <!-- 聊天消息将动态插入这里 -->
+        <div id="branch-viewport">
+            <div id="branch-stage">
+                <svg id="connector-layer" aria-hidden="true"></svg>
+                <div id="chat-container" class="space-y-4 hidden">
+                    <!-- 聊天消息将动态插入这里 -->
+                </div>
+            </div>
         </div>
-    </div>
+    </main>
+    <dialog id="image-lightbox" aria-label="查看原图">
+        <button id="lightbox-close" type="button" aria-label="关闭图片预览">×</button>
+        <img id="lightbox-image" alt="消息图片预览">
+        <p id="lightbox-status" class="hidden"></p>
+    </dialog>
     <script>
         const chatContainer = document.getElementById("chat-container");
         const loadingElement = document.getElementById("loading");
         const errorElement = document.getElementById("error");
+        const viewToolbar = document.getElementById("settings-menu");
+        const inlineViewButton = document.getElementById("inline-view-button");
+        const branchViewButton = document.getElementById("branch-view-button");
+        const expandAllButton = document.getElementById("expand-all-button");
+        const collapseAllButton = document.getElementById("collapse-all-button");
+        const resetLayoutButton = document.getElementById("reset-layout-button");
+        const viewStatus = document.getElementById("view-status");
+        const branchStage = document.getElementById("branch-stage");
+        const branchViewport = document.getElementById("branch-viewport");
+        const connectorLayer = document.getElementById("connector-layer");
+        const lightbox = document.getElementById("image-lightbox");
+        const lightboxImage = document.getElementById("lightbox-image");
+        const lightboxStatus = document.getElementById("lightbox-status");
+        const lightboxClose = document.getElementById("lightbox-close");
         const urlParams = new URLSearchParams(window.location.search);
         const chatId = urlParams.get("id");
+        const mobileQuery = window.matchMedia("(max-width: 767px)");
+        const viewStorageKey = "forward-message-view-mode";
+        const svgNamespace = "http://www.w3.org/2000/svg";
+        let preferredViewMode = loadPreferredViewMode();
+        let effectiveViewMode = "inline";
+        let layoutFrame = 0;
+        let edgeSequence = 0;
+        let highestNodeZ = 10;
+        const nodePositionStorageKey = `forward-message-node-positions:${chatId || "default"}`;
+        let manualNodePositions = loadManualNodePositions();
+
+        function loadPreferredViewMode() {
+            try {
+                return localStorage.getItem(viewStorageKey) === "branch"
+                    ? "branch"
+                    : "inline";
+            } catch (error) {
+                return "inline";
+            }
+        }
+
+        function savePreferredViewMode(mode) {
+            try {
+                localStorage.setItem(viewStorageKey, mode);
+            } catch (error) {
+                console.debug("无法保存展示偏好:", error);
+            }
+        }
+
+        function loadManualNodePositions() {
+            try {
+                const stored = JSON.parse(localStorage.getItem(nodePositionStorageKey) || "{}");
+                return stored && typeof stored === "object" ? stored : {};
+            } catch (error) {
+                return {};
+            }
+        }
+
+        function saveManualNodePositions() {
+            try {
+                localStorage.setItem(nodePositionStorageKey, JSON.stringify(manualNodePositions));
+            } catch (error) {
+                console.debug("无法保存节点位置:", error);
+            }
+        }
 
         async function fetchChatData() {
             if (!chatId) {
@@ -80,23 +527,520 @@
             return timestamp || '';
         }
 
-        function renderMessageContent(messages, allMessages) {
+        function cssLengthToPixels(propertyName) {
+            const value = getComputedStyle(document.documentElement)
+                .getPropertyValue(propertyName).trim();
+            if (value.endsWith("rem")) {
+                return parseFloat(value) * parseFloat(getComputedStyle(document.documentElement).fontSize);
+            }
+            return parseFloat(value) || 0;
+        }
+
+        function applyViewMode(mode, persist = true) {
+            const previousViewMode = effectiveViewMode;
+            preferredViewMode = mode === "branch" ? "branch" : "inline";
+            if (persist) {
+                savePreferredViewMode(preferredViewMode);
+            }
+
+            const forcedInline = mobileQuery.matches && preferredViewMode === "branch";
+            effectiveViewMode = forcedInline ? "inline" : preferredViewMode;
+            document.body.dataset.view = effectiveViewMode;
+            inlineViewButton.setAttribute("aria-pressed", String(effectiveViewMode === "inline"));
+            branchViewButton.setAttribute("aria-pressed", String(effectiveViewMode === "branch"));
+            branchViewButton.disabled = mobileQuery.matches;
+            branchViewButton.title = mobileQuery.matches
+                ? "分支展示需要至少 768px 的屏幕宽度"
+                : "将嵌套合并转发显示为可拖动浮动节点";
+            viewStatus.textContent = forcedInline
+                ? "窄屏下已临时使用纵向展示"
+                : (effectiveViewMode === "branch" ? "节点分支模式" : "纵向模式");
+
+            if (previousViewMode !== effectiveViewMode) {
+                branchViewport.scrollLeft = 0;
+            }
+
+            if (effectiveViewMode === "branch") {
+                requestBranchLayout();
+            } else {
+                clearBranchLayout();
+            }
+        }
+
+        function clearBranchLayout() {
+            if (layoutFrame) {
+                cancelAnimationFrame(layoutFrame);
+                layoutFrame = 0;
+            }
+            connectorLayer.replaceChildren();
+            connectorLayer.removeAttribute("width");
+            connectorLayer.removeAttribute("height");
+            connectorLayer.removeAttribute("viewBox");
+            branchStage.style.width = "";
+            branchStage.style.height = "";
+            chatContainer.style.left = "";
+            chatContainer.style.top = "";
+            document.querySelectorAll(".forward-content").forEach((panel) => {
+                panel.style.left = "";
+                panel.style.top = "";
+                panel.style.zIndex = "";
+            });
+        }
+
+        function requestBranchLayout() {
+            if (effectiveViewMode !== "branch") {
+                return;
+            }
+            if (layoutFrame) {
+                cancelAnimationFrame(layoutFrame);
+            }
+            layoutFrame = requestAnimationFrame(() => {
+                layoutFrame = 0;
+                layoutBranchGraph();
+            });
+        }
+
+        function directChild(element, selector) {
+            return Array.from(element.children).find((child) => child.matches(selector)) || null;
+        }
+
+        function isBranchChainVisible(details) {
+            let ancestor = details.parentElement?.closest(".forward-details");
+            while (ancestor) {
+                if (!ancestor.open) {
+                    return false;
+                }
+                ancestor = ancestor.parentElement?.closest(".forward-details");
+            }
+            return true;
+        }
+
+        function panelStagePosition(panel, stageRect) {
+            const panelRect = panel.getBoundingClientRect();
+            return {
+                x: panelRect.left - stageRect.left,
+                y: panelRect.top - stageRect.top,
+                width: panelRect.width,
+                height: panelRect.height,
+            };
+        }
+
+        function setPanelStagePosition(panel, x, y, stageRect) {
+            const offsetParentRect = panel.offsetParent.getBoundingClientRect();
+            panel.style.left = `${Math.round(x - (offsetParentRect.left - stageRect.left))}px`;
+            panel.style.top = `${Math.round(y - (offsetParentRect.top - stageRect.top))}px`;
+        }
+
+        function rectanglesOverlap(first, second, padding = 12) {
+            return first.x < second.x + second.width + padding
+                && first.x + first.width + padding > second.x
+                && first.y < second.y + second.height + padding
+                && first.y + first.height + padding > second.y;
+        }
+
+        function findAvailableTop(x, desiredTop, width, height, placedRects) {
+            let top = Math.max(8, desiredTop);
+            for (let pass = 0; pass < placedRects.length + 1; pass += 1) {
+                const collision = placedRects
+                    .filter((rect) => rectanglesOverlap(
+                        { x, y: top, width, height }, rect, 14
+                    ))
+                    .sort((first, second) => first.y - second.y)[0];
+                if (!collision) {
+                    break;
+                }
+                top = collision.y + collision.height + 18;
+            }
+            return top;
+        }
+
+        function layoutBranchGraph() {
+            if (effectiveViewMode !== "branch" || chatContainer.classList.contains("hidden")) {
+                return;
+            }
+
+            const openBranches = Array.from(document.querySelectorAll(".forward-details[open]"))
+                .filter(isBranchChainVisible)
+                .map((details) => ({
+                    details,
+                    summary: directChild(details, ".forward-summary"),
+                    panel: directChild(details, ".forward-content"),
+                }))
+                .filter(({ summary, panel }) => summary && panel && panel.getClientRects().length > 0);
+
+            openBranches.sort((first, second) => {
+                const depthDifference = Number(first.panel.dataset.depth) - Number(second.panel.dataset.depth);
+                if (depthDifference !== 0) {
+                    return depthDifference;
+                }
+                return first.summary.compareDocumentPosition(second.summary) & Node.DOCUMENT_POSITION_FOLLOWING
+                    ? -1
+                    : 1;
+            });
+
+            const stageWidth = Math.max(branchViewport.clientWidth, 1);
+            const rootWidth = chatContainer.getBoundingClientRect().width;
+            const branchWidth = cssLengthToPixels("--branch-column-width");
+            const columnGap = cssLengthToPixels("--branch-column-gap");
+            branchStage.style.width = "100%";
+            let stageRect = branchStage.getBoundingClientRect();
+            const rootLeft = Math.max(8, (stageWidth - rootWidth) / 2);
+            chatContainer.style.left = `${Math.round(rootLeft)}px`;
+            chatContainer.style.top = "0px";
+
+            const rootHeight = chatContainer.getBoundingClientRect().height;
+            const placedRects = [{
+                x: rootLeft,
+                y: 0,
+                width: rootWidth,
+                height: rootHeight,
+                side: "root",
+            }];
+            const sideUsage = { left: 0, right: 0 };
+            let maximumBottom = rootHeight;
+
+            openBranches.forEach(({ details, summary, panel }) => {
+                stageRect = branchStage.getBoundingClientRect();
+                const panelHeight = panel.getBoundingClientRect().height;
+                const maximumX = Math.max(8, stageWidth - branchWidth - 8);
+                const savedPosition = manualNodePositions[details.dataset.edgeId];
+                let x;
+                let top;
+
+                if (
+                    savedPosition
+                    && Number.isFinite(savedPosition.x)
+                    && Number.isFinite(savedPosition.y)
+                ) {
+                    x = Math.min(maximumX, Math.max(8, savedPosition.x));
+                    top = Math.max(8, savedPosition.y);
+                    panel.dataset.layoutMode = "manual";
+                } else {
+                    const parentPanel = details.closest(".forward-content");
+                    const parentElement = parentPanel || chatContainer;
+                    const parentRectValue = parentElement.getBoundingClientRect();
+                    const parentRect = {
+                        x: parentRectValue.left - stageRect.left,
+                        y: parentRectValue.top - stageRect.top,
+                        width: parentRectValue.width,
+                        height: parentRectValue.height,
+                    };
+                    const summaryRect = summary.getBoundingClientRect();
+                    const desiredTop = summaryRect.top - stageRect.top
+                        + summaryRect.height / 2 - 22;
+                    const rawCandidates = [
+                        { side: "left", rawX: parentRect.x - columnGap - branchWidth },
+                        { side: "right", rawX: parentRect.x + parentRect.width + columnGap },
+                    ];
+                    const candidates = rawCandidates.map((candidate) => {
+                        const candidateX = Math.min(maximumX, Math.max(8, candidate.rawX));
+                        const candidateTop = findAvailableTop(
+                            candidateX,
+                            desiredTop,
+                            branchWidth,
+                            panelHeight,
+                            placedRects
+                        );
+                        const availableSpace = candidate.side === "left"
+                            ? parentRect.x
+                            : stageWidth - (parentRect.x + parentRect.width);
+                        const boundaryPenalty = Math.abs(candidateX - candidate.rawX) * 5;
+                        const movementPenalty = Math.max(0, candidateTop - desiredTop);
+                        const usagePenalty = sideUsage[candidate.side] * 28;
+                        return {
+                            ...candidate,
+                            x: candidateX,
+                            top: candidateTop,
+                            score: availableSpace - boundaryPenalty - movementPenalty - usagePenalty,
+                        };
+                    });
+                    candidates.sort((first, second) => {
+                        if (second.score !== first.score) {
+                            return second.score - first.score;
+                        }
+                        return sideUsage[first.side] - sideUsage[second.side];
+                    });
+                    const selected = candidates[0];
+                    x = selected.x;
+                    top = selected.top;
+                    sideUsage[selected.side] += 1;
+                    panel.dataset.layoutMode = "auto";
+                    panel.dataset.side = selected.side;
+                }
+
+                setPanelStagePosition(panel, x, top, stageRect);
+                placedRects.push({ x, y: top, width: branchWidth, height: panelHeight });
+                maximumBottom = Math.max(maximumBottom, top + panelHeight);
+            });
+
+            const minimumHeight = Math.max(
+                420,
+                rootHeight + 16,
+                window.innerHeight - branchStage.getBoundingClientRect().top - 20
+            );
+            const stageHeight = Math.max(minimumHeight, maximumBottom + 16);
+            branchStage.style.height = `${Math.ceil(stageHeight)}px`;
+            drawConnectors(openBranches, stageWidth, stageHeight);
+        }
+
+        function drawConnectors(openBranches, stageWidth, stageHeight) {
+            const stageRect = branchStage.getBoundingClientRect();
+            connectorLayer.setAttribute("width", String(Math.ceil(stageWidth)));
+            connectorLayer.setAttribute("height", String(Math.ceil(stageHeight)));
+            connectorLayer.setAttribute("viewBox", `0 0 ${Math.ceil(stageWidth)} ${Math.ceil(stageHeight)}`);
+            connectorLayer.replaceChildren();
+
+            openBranches.forEach(({ details, summary, panel }) => {
+                const summaryRect = summary.getBoundingClientRect();
+                const panelRect = panel.getBoundingClientRect();
+                let sourceSide;
+                let targetSide;
+                if (panelRect.right < summaryRect.left) {
+                    sourceSide = "left";
+                    targetSide = "right";
+                } else if (panelRect.left > summaryRect.right) {
+                    sourceSide = "right";
+                    targetSide = "left";
+                } else {
+                    // 横向范围重叠时两边都可用，优先连接节点窗口左边。
+                    sourceSide = "left";
+                    targetSide = "left";
+                }
+                details.dataset.connectionSide = sourceSide;
+                panel.dataset.connectionSide = targetSide;
+                const connectorPort = summary.querySelector(".forward-connector-port");
+                const connectorPortRect = connectorPort.getBoundingClientRect();
+                const startX = connectorPortRect.left - stageRect.left
+                    + connectorPortRect.width / 2;
+                const startY = connectorPortRect.top - stageRect.top
+                    + connectorPortRect.height / 2;
+                const windowPort = directChild(panel, ".node-window-connector-port");
+                const windowPortRect = windowPort.getBoundingClientRect();
+                const endX = windowPortRect.left - stageRect.left + windowPortRect.width / 2;
+                const endY = windowPortRect.top - stageRect.top + windowPortRect.height / 2;
+                const horizontalDistance = Math.max(30, Math.abs(endX - startX));
+                const direction = endX < startX ? -1 : 1;
+                const firstControlX = startX + direction * horizontalDistance * 0.42;
+                const secondControlX = endX - direction * horizontalDistance * 0.42;
+
+                const group = document.createElementNS(svgNamespace, "g");
+                group.classList.add("connector-edge");
+                group.dataset.edgeId = details.dataset.edgeId;
+                const path = document.createElementNS(svgNamespace, "path");
+                path.classList.add("connector-path");
+                path.setAttribute(
+                    "d",
+                    `M ${startX} ${startY} C ${firstControlX} ${startY}, `
+                    + `${secondControlX} ${endY}, ${endX} ${endY}`
+                );
+
+                const startNode = document.createElementNS(svgNamespace, "circle");
+                startNode.classList.add("connector-node");
+                startNode.setAttribute("cx", String(startX));
+                startNode.setAttribute("cy", String(startY));
+                startNode.setAttribute("r", "3");
+                const endNode = document.createElementNS(svgNamespace, "circle");
+                endNode.classList.add("connector-node");
+                endNode.setAttribute("cx", String(endX));
+                endNode.setAttribute("cy", String(endY));
+                endNode.setAttribute("r", "3");
+
+                group.append(path, startNode, endNode);
+                if (details.classList.contains("edge-active") || panel.classList.contains("edge-active")) {
+                    group.classList.add("is-active");
+                }
+                connectorLayer.appendChild(group);
+            });
+        }
+
+        function setEdgeActive(details, panel, active) {
+            details.classList.toggle("edge-active", active);
+            panel.classList.toggle("edge-active", active);
+            const edge = Array.from(connectorLayer.querySelectorAll(".connector-edge"))
+                .find((candidate) => candidate.dataset.edgeId === details.dataset.edgeId);
+            edge?.classList.toggle("is-active", active);
+        }
+
+        function setAllForwards(open) {
+            document.querySelectorAll(".forward-details").forEach((details) => {
+                details.open = open;
+            });
+            requestBranchLayout();
+        }
+
+        function bringNodeToFront(panel) {
+            highestNodeZ += 1;
+            panel.style.zIndex = String(highestNodeZ);
+        }
+
+        function initializeNodeWindow(details, panel) {
+            const dragHandle = directChild(panel, ".node-window-bar")
+                ?.querySelector(".node-drag-handle");
+            const closeButton = directChild(panel, ".node-window-bar")
+                ?.querySelector(".node-close");
+            if (!dragHandle || !closeButton) {
+                return;
+            }
+
+            panel.addEventListener("pointerdown", () => {
+                if (effectiveViewMode === "branch") {
+                    bringNodeToFront(panel);
+                }
+            });
+            closeButton.addEventListener("click", (event) => {
+                event.stopPropagation();
+                details.open = false;
+                requestBranchLayout();
+            });
+
+            dragHandle.addEventListener("pointerdown", (event) => {
+                if (effectiveViewMode !== "branch" || event.button !== 0) {
+                    return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                bringNodeToFront(panel);
+                panel.classList.add("is-dragging");
+                dragHandle.setPointerCapture(event.pointerId);
+                const stageRect = branchStage.getBoundingClientRect();
+                const startPosition = panelStagePosition(panel, stageRect);
+                const startPointer = { x: event.clientX, y: event.clientY };
+
+                const moveNode = (moveEvent) => {
+                    if (moveEvent.pointerId !== event.pointerId) {
+                        return;
+                    }
+                    const currentStageRect = branchStage.getBoundingClientRect();
+                    const maximumX = Math.max(8, currentStageRect.width - startPosition.width - 8);
+                    const x = Math.min(
+                        maximumX,
+                        Math.max(8, startPosition.x + moveEvent.clientX - startPointer.x)
+                    );
+                    const y = Math.max(8, startPosition.y + moveEvent.clientY - startPointer.y);
+                    manualNodePositions[details.dataset.edgeId] = { x, y };
+                    setPanelStagePosition(panel, x, y, currentStageRect);
+                    requestBranchLayout();
+                };
+
+                const finishDrag = (finishEvent) => {
+                    if (finishEvent.pointerId !== event.pointerId) {
+                        return;
+                    }
+                    dragHandle.removeEventListener("pointermove", moveNode);
+                    dragHandle.removeEventListener("pointerup", finishDrag);
+                    dragHandle.removeEventListener("pointercancel", finishDrag);
+                    panel.classList.remove("is-dragging");
+                    if (dragHandle.hasPointerCapture(event.pointerId)) {
+                        dragHandle.releasePointerCapture(event.pointerId);
+                    }
+                    saveManualNodePositions();
+                    requestBranchLayout();
+                };
+
+                dragHandle.addEventListener("pointermove", moveNode);
+                dragHandle.addEventListener("pointerup", finishDrag);
+                dragHandle.addEventListener("pointercancel", finishDrag);
+            });
+        }
+
+        function resetNodeLayout() {
+            manualNodePositions = {};
+            saveManualNodePositions();
+            document.querySelectorAll(".forward-content").forEach((panel) => {
+                panel.dataset.layoutMode = "auto";
+                panel.style.zIndex = "";
+            });
+            highestNodeZ = 10;
+            requestBranchLayout();
+        }
+
+        function createTextContent(text) {
+            const normalizedText = String(text ?? "");
+            const textSpan = document.createElement("span");
+            textSpan.className = "message-text text-gray-700";
+            textSpan.textContent = normalizedText;
+            return textSpan;
+        }
+
+        function withCacheBuster(url) {
+            const separator = url.includes("?") ? "&" : "?";
+            return `${url}${separator}_retry=${Date.now()}`;
+        }
+
+        function openImageLightbox(url) {
+            lightboxImage.src = url;
+            lightboxStatus.textContent = "";
+            lightboxStatus.classList.add("hidden");
+            if (typeof lightbox.showModal === "function") {
+                lightbox.showModal();
+            } else {
+                lightbox.setAttribute("open", "");
+            }
+        }
+
+        function createImageContent(url) {
+            const originalUrl = String(url ?? "");
+            const wrapper = document.createElement("div");
+            wrapper.className = "message-image-wrap";
+
+            const imageButton = document.createElement("button");
+            imageButton.type = "button";
+            imageButton.className = "image-button";
+            imageButton.setAttribute("aria-label", "放大查看消息图片");
+
+            const image = document.createElement("img");
+            image.src = originalUrl;
+            image.alt = "消息图片";
+            image.className = "message-image";
+            image.loading = "lazy";
+            imageButton.appendChild(image);
+
+            const failure = document.createElement("div");
+            failure.className = "image-error hidden";
+            const failureText = document.createElement("span");
+            failureText.textContent = "图片加载失败";
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.className = "image-retry";
+            retry.textContent = "重新加载";
+            failure.append(failureText, retry);
+
+            imageButton.addEventListener("click", () => openImageLightbox(image.currentSrc || image.src));
+            image.addEventListener("load", () => {
+                imageButton.classList.remove("hidden");
+                failure.classList.add("hidden");
+                requestBranchLayout();
+            });
+            image.addEventListener("error", () => {
+                imageButton.classList.add("hidden");
+                failure.classList.remove("hidden");
+                requestBranchLayout();
+            });
+            retry.addEventListener("click", () => {
+                failure.classList.add("hidden");
+                imageButton.classList.remove("hidden");
+                image.src = withCacheBuster(originalUrl);
+                requestBranchLayout();
+            });
+
+            wrapper.append(imageButton, failure);
+            return wrapper;
+        }
+
+        function renderMessageContent(messages, allMessages, depth = 0) {
             const messageDiv = document.createElement("div");
             messageDiv.className = "mt-1";
-            messages.forEach((block) => {
+            (Array.isArray(messages) ? messages : []).forEach((block) => {
                 if (block.type === "text") {
-                    const span = document.createElement("span");
-                    span.className = "text-gray-700";
-                    span.innerHTML = formatTextWithBreaks(block.data.text);
-                    messageDiv.appendChild(span);
+                    messageDiv.appendChild(createTextContent(block.data?.text));
                 } else if (block.type === "image") {
-                    const img = document.createElement("img");
-                    img.src = block.data.url;
-                    img.alt = "消息图片";
-                    img.className = "block max-w-full h-auto rounded mx-1 my-1";
-                    messageDiv.appendChild(img);
+                    messageDiv.appendChild(createImageContent(block.data?.url));
                 } else if (block.type === "reply") {
-                    const repliedMsg = allMessages.find(m => m.message_id === block.data.id || m.id === block.data.id);
+                    const replyId = block.data?.id;
+                    const repliedMsg = replyId === undefined || replyId === null
+                        ? null
+                        : allMessages.find((message) =>
+                            String(message.message_id ?? message.id) === String(replyId));
                     if (repliedMsg) {
                         const repliedText = (repliedMsg.message || [])
                             .filter(m => m.type === "text")
@@ -112,20 +1056,38 @@
                     }
                 } else if (block.type === "forward") {
                     const forwardDiv = document.createElement("details");
-                    forwardDiv.className = "mt-2 bg-gray-100 rounded-lg p-2 cursor-pointer";
+                    forwardDiv.className = "forward-details mt-2 bg-gray-100 rounded-lg p-2";
+                    forwardDiv.dataset.edgeId = `edge-${++edgeSequence}`;
                     const summary = document.createElement("summary");
-                    summary.className = "text-gray-800 font-semibold";
-                    summary.textContent = "合并转发";
+                    summary.className = "forward-summary";
+                    const title = document.createElement("span");
+                    title.textContent = "合并转发";
+                    const connectorPort = document.createElement("span");
+                    connectorPort.className = "forward-connector-port";
+                    connectorPort.setAttribute("aria-hidden", "true");
+                    summary.append(title, connectorPort);
                     forwardDiv.appendChild(summary);
                     const nestedMessages = Array.isArray(block.data?.content) ? block.data.content : [];
-                    const forwardContent = renderForwardMessages(nestedMessages, allMessages.concat(nestedMessages));
+                    const forwardContent = renderForwardMessages(
+                        nestedMessages,
+                        allMessages.concat(nestedMessages),
+                        depth + 1
+                    );
                     forwardDiv.appendChild(forwardContent);
+                    initializeNodeWindow(forwardDiv, forwardContent);
+                    forwardDiv.addEventListener("toggle", requestBranchLayout);
+                    summary.addEventListener("pointerenter", () => setEdgeActive(forwardDiv, forwardContent, true));
+                    summary.addEventListener("pointerleave", () => setEdgeActive(forwardDiv, forwardContent, false));
+                    summary.addEventListener("focus", () => setEdgeActive(forwardDiv, forwardContent, true));
+                    summary.addEventListener("blur", () => setEdgeActive(forwardDiv, forwardContent, false));
+                    forwardContent.addEventListener("pointerenter", () => setEdgeActive(forwardDiv, forwardContent, true));
+                    forwardContent.addEventListener("pointerleave", () => setEdgeActive(forwardDiv, forwardContent, false));
                     messageDiv.appendChild(forwardDiv);
                 } else {
                     const unknownDiv = document.createElement("details");
-                    unknownDiv.className = "mt-2 bg-gray-100 rounded-lg p-2 cursor-pointer";
+                    unknownDiv.className = "mt-2 bg-gray-100 rounded-lg p-2";
                     const summary = document.createElement("summary");
-                    summary.className = "text-gray-800 font-semibold";
+                    summary.className = "text-gray-800 font-semibold cursor-pointer";
                     summary.textContent = "暂不支持展示此条消息";
                     unknownDiv.appendChild(summary);
                     const pre = document.createElement("pre");
@@ -138,20 +1100,87 @@
             return messageDiv;
         }
 
-        function renderForwardMessages(forwardMessages, allMessages) {
+        function getNestedAvatarUrl(msg) {
+            const avatar = msg.avatar || msg.sender?.avatar;
+            if (avatar) {
+                return String(avatar).replace(/^http:\/\/q1\.qlogo\.cn/i, "https://q1.qlogo.cn");
+            }
+
+            const userId = msg.sender?.user_id ?? msg.user_id;
+            if (userId === undefined || userId === null || userId === '') {
+                return '';
+            }
+
+            return `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(String(userId))}&s=640`;
+        }
+
+        function renderForwardMessages(forwardMessages, allMessages, depth = 1) {
             const forwardContainer = document.createElement("div");
-            forwardContainer.className = "space-y-2 mt-2";
+            forwardContainer.className = "forward-content";
+            forwardContainer.dataset.depth = String(depth);
+            const windowBar = document.createElement("div");
+            windowBar.className = "node-window-bar";
+            const dragHandle = document.createElement("div");
+            dragHandle.className = "node-drag-handle";
+            dragHandle.title = "拖动节点窗口";
+            const grip = document.createElement("span");
+            grip.className = "node-grip";
+            grip.textContent = "⠿";
+            const windowTitle = document.createElement("span");
+            windowTitle.textContent = "合并转发";
+            dragHandle.append(grip, windowTitle);
+            const closeButton = document.createElement("button");
+            closeButton.type = "button";
+            closeButton.className = "node-close";
+            closeButton.textContent = "×";
+            closeButton.setAttribute("aria-label", "收起此合并转发");
+            windowBar.append(dragHandle, closeButton);
+            const windowConnectorPort = document.createElement("span");
+            windowConnectorPort.className = "node-window-connector-port";
+            windowConnectorPort.setAttribute("aria-hidden", "true");
+            forwardContainer.append(windowBar, windowConnectorPort);
             (forwardMessages || []).forEach((msg) => {
                 const msgDiv = document.createElement("div");
-                msgDiv.className = "bg-white rounded-lg p-2 shadow";
+                msgDiv.className = "nested-message bg-white rounded-lg p-2 shadow";
+                msgDiv.dataset.depth = String(depth);
                 const headerDiv = document.createElement("div");
-                headerDiv.className = "flex items-center justify-between";
-                headerDiv.innerHTML = `
-                    <span class="font-semibold text-gray-800">${escapeText(msg.sender?.nickname || msg.nickname)}</span>
-                    <span class="text-sm text-gray-500">${escapeText(formatTimestamp(msg.timestamp ?? msg.time))}</span>
-                `;
+                headerDiv.className = "nested-header flex items-center justify-between";
+
+                const senderDiv = document.createElement("div");
+                senderDiv.className = "flex items-center gap-1 min-w-0";
+
+                const avatarUrl = getNestedAvatarUrl(msg);
+                if (avatarUrl) {
+                    const avatarImg = document.createElement("img");
+                    avatarImg.src = avatarUrl;
+                    avatarImg.alt = "";
+                    avatarImg.className = "rounded-full object-cover flex-none";
+                    avatarImg.style.width = "1em";
+                    avatarImg.style.height = "1em";
+                    avatarImg.loading = "lazy";
+                    avatarImg.referrerPolicy = "no-referrer";
+                    avatarImg.addEventListener("error", () => avatarImg.remove());
+                    avatarImg.addEventListener("load", requestBranchLayout);
+                    senderDiv.appendChild(avatarImg);
+                }
+
+                const nicknameSpan = document.createElement("span");
+                nicknameSpan.className = "font-semibold text-gray-800";
+                nicknameSpan.textContent = msg.sender?.nickname || msg.nickname || "未知用户";
+                senderDiv.appendChild(nicknameSpan);
+
+                const timeSpan = document.createElement("span");
+                timeSpan.className = "text-sm text-gray-500 flex-none";
+                timeSpan.textContent = formatTimestamp(msg.timestamp ?? msg.time);
+
+                headerDiv.appendChild(senderDiv);
+                headerDiv.appendChild(timeSpan);
                 msgDiv.appendChild(headerDiv);
-                const contentDiv = renderMessageContent(msg.message || msg.content || [], allMessages);
+                const contentDiv = renderMessageContent(
+                    msg.message || msg.content || [],
+                    allMessages,
+                    depth
+                );
                 msgDiv.appendChild(contentDiv);
                 forwardContainer.appendChild(msgDiv);
             });
@@ -162,6 +1191,8 @@
             chatContainer.innerHTML = "";
             if (chatData.length === 0) {
                 chatContainer.innerHTML = '<p class="text-center text-gray-500">暂无消息内容</p>';
+                chatContainer.classList.remove("hidden");
+                viewToolbar.classList.remove("hidden");
                 return;
             }
             chatData.forEach((chat) => {
@@ -176,16 +1207,81 @@
                         </div>
                     </div>
                 `;
-                const messageDiv = renderMessageContent(chat.message, chatData);
+                const messageDiv = renderMessageContent(chat.message, chatData, 0);
                 chatElement.querySelector(".flex-1").appendChild(messageDiv);
                 chatContainer.appendChild(chatElement);
             });
             chatContainer.classList.remove("hidden");
+            viewToolbar.classList.remove("hidden");
+            applyViewMode(preferredViewMode, false);
+            observeRenderedLayout();
+            requestBranchLayout();
         }
 
+        let layoutResizeObserver = null;
+
+        function observeRenderedLayout() {
+            layoutResizeObserver?.disconnect();
+            if (!("ResizeObserver" in window)) {
+                return;
+            }
+            layoutResizeObserver = new ResizeObserver(() => requestBranchLayout());
+            layoutResizeObserver.observe(chatContainer);
+            document.querySelectorAll(".forward-content").forEach((panel) => {
+                layoutResizeObserver.observe(panel);
+            });
+        }
+
+        function runMenuAction(action) {
+            action();
+            viewToolbar.open = false;
+        }
+
+        inlineViewButton.addEventListener("click", () => runMenuAction(() => applyViewMode("inline")));
+        branchViewButton.addEventListener("click", () => runMenuAction(() => applyViewMode("branch")));
+        expandAllButton.addEventListener("click", () => runMenuAction(() => setAllForwards(true)));
+        collapseAllButton.addEventListener("click", () => runMenuAction(() => setAllForwards(false)));
+        resetLayoutButton.addEventListener("click", () => runMenuAction(resetNodeLayout));
+
+        const handleViewportChange = () => {
+            applyViewMode(preferredViewMode, false);
+            requestBranchLayout();
+        };
+        if (typeof mobileQuery.addEventListener === "function") {
+            mobileQuery.addEventListener("change", handleViewportChange);
+        } else {
+            mobileQuery.addListener(handleViewportChange);
+        }
+        window.addEventListener("resize", handleViewportChange, { passive: true });
+
+        lightboxClose.addEventListener("click", () => {
+            if (typeof lightbox.close === "function") {
+                lightbox.close();
+            } else {
+                lightbox.removeAttribute("open");
+            }
+        });
+        lightbox.addEventListener("click", (event) => {
+            if (event.target === lightbox) {
+                lightboxClose.click();
+            }
+        });
+        lightboxImage.addEventListener("load", () => {
+            lightboxStatus.classList.add("hidden");
+        });
+        lightboxImage.addEventListener("error", () => {
+            lightboxStatus.textContent = "原图加载失败，可以关闭后在消息中重新加载。";
+            lightboxStatus.classList.remove("hidden");
+        });
+        lightbox.addEventListener("close", () => {
+            lightboxImage.removeAttribute("src");
+        });
+
         async function init() {
+            applyViewMode(preferredViewMode, false);
             const chatData = await fetchChatData();
             renderChat(chatData);
+            document.fonts?.ready.then(requestBranchLayout);
         }
 
         init();

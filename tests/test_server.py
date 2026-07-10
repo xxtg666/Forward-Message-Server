@@ -23,7 +23,10 @@ class NestedForwardProcessingTests(unittest.TestCase):
                                     'content': [
                                         {
                                             'time': 1_632_825_600,
-                                            'sender': {'nickname': 'nested'},
+                                            'sender': {
+                                                'user_id': '20002',
+                                                'nickname': 'nested',
+                                            },
                                             'message': [
                                                 {
                                                     'type': 'image',
@@ -75,12 +78,22 @@ class NestedForwardProcessingTests(unittest.TestCase):
                     saved_data = json.load(saved_file)
 
         nested_node = saved_data[0]['message'][0]['data']['content'][0]
+        self.assertEqual(set(nested_node), set(saved_data[0]))
+        self.assertEqual(
+            set(nested_node),
+            {'id', 'nickname', 'avatar', 'message', 'timestamp'},
+        )
+        self.assertEqual(nested_node['nickname'], 'nested')
+        self.assertEqual(
+            nested_node['avatar'],
+            server.QQ_AVATAR_URL_TEMPLATE.format(user_id='20002'),
+        )
         self.assertEqual(
             nested_node['message'][0]['data']['url'],
             f'{server.SERVER_URL}/image/image-uuid',
         )
         self.assertEqual(
-            nested_node['time'], server.format_timestamp(1_632_825_600)
+            nested_node['timestamp'], server.format_timestamp(1_632_825_600)
         )
 
     def test_nested_forward_images_are_localized_and_times_are_formatted(self):
@@ -136,11 +149,15 @@ class NestedForwardProcessingTests(unittest.TestCase):
         first_node = processed[0]['data']['content'][0]
         first_image = first_node['message'][0]
         second_node = first_node['message'][1]['data']['content'][0]
-        second_image = second_node['content'][0]
+        second_image = second_node['message'][0]
         expected_time = server.format_timestamp(1_632_825_600)
 
-        self.assertEqual(first_node['time'], expected_time)
-        self.assertEqual(second_node['time'], expected_time)
+        expected_keys = {'id', 'nickname', 'avatar', 'message', 'timestamp'}
+        self.assertEqual(set(first_node), expected_keys)
+        self.assertEqual(set(second_node), expected_keys)
+        self.assertEqual(first_node['id'], '10')
+        self.assertEqual(first_node['timestamp'], expected_time)
+        self.assertEqual(second_node['timestamp'], expected_time)
         self.assertEqual(
             first_image['data']['url'],
             f'{server.SERVER_URL}/image/first-uuid',

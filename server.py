@@ -77,8 +77,38 @@ def process_message_items(items, download_tasks):
     return processed_items
 
 
+def format_chat_message(message, download_tasks):
+    """将任意层级的消息节点统一格式化为前端使用的聊天消息结构。"""
+    sender = message.get('sender')
+    if not isinstance(sender, dict):
+        sender = {}
+
+    user_id = sender.get('user_id', message.get('user_id', ''))
+    nickname = sender.get('nickname') or message.get('nickname') or '未知用户'
+    avatar = message.get('avatar') or QQ_AVATAR_URL_TEMPLATE.format(
+        user_id=user_id
+    )
+
+    message_items = message.get('message')
+    if not isinstance(message_items, list):
+        message_items = message.get('content')
+    if not isinstance(message_items, list):
+        message_items = []
+
+    timestamp = message.get('time', message.get('timestamp', 0))
+    message_id = message.get('message_id', message.get('id', ''))
+
+    return {
+        'id': str(message_id),
+        'nickname': nickname,
+        'avatar': avatar,
+        'message': process_message_items(message_items, download_tasks),
+        'timestamp': format_timestamp(timestamp),
+    }
+
+
 def process_forward_message(message, download_tasks):
-    """处理合并转发中的单个节点，并兼容 message/content 两种消息段字段。"""
+    """使用与最外层相同的规则格式化合并转发中的单个节点。"""
     if not isinstance(message, dict):
         return deepcopy(message)
 
@@ -91,20 +121,7 @@ def process_forward_message(message, download_tasks):
     ):
         return process_message_items([message], download_tasks)[0]
 
-    processed_message = deepcopy(message)
-    for content_key in ('message', 'content'):
-        if isinstance(message.get(content_key), list):
-            processed_message[content_key] = process_message_items(
-                message[content_key], download_tasks
-            )
-
-    # 嵌套节点沿用 time 字段，但值使用与顶层 timestamp 相同的格式。
-    if 'time' in message:
-        processed_message['time'] = format_timestamp(message['time'])
-    if 'timestamp' in message:
-        processed_message['timestamp'] = format_timestamp(message['timestamp'])
-
-    return processed_message
+    return format_chat_message(message, download_tasks)
 
 
 def make_image_urls_absolute(value):
@@ -179,26 +196,14 @@ def upload_chat_data(ori_id):
                 logger.warning("消息中没有message字段，跳过")
                 continue
                 
-            # 获取用户ID用于头像URL
             user_id = msg.get('sender', {}).get('user_id', '')
             logger.debug(f"处理用户ID: {user_id}")
-            
-            # 处理消息中的每个部分
-            processed_msg = {
-                'id': str(msg.get('message_id', '')),
-                'nickname': msg.get('sender', {}).get('nickname', '未知用户'),
-                'avatar': QQ_AVATAR_URL_TEMPLATE.format(user_id=user_id),  # 使用配置的QQ头像URL模板
-                'message': [],
-                'timestamp': format_timestamp(msg.get('time', 0))
-            }
-            
-            # 递归处理消息内容（包括嵌套合并转发中的图片和更深层转发）
+
+            # 顶层和所有嵌套节点共用同一套格式化规则。
             logger.debug(f"处理消息内容，共 {len(msg['message'])} 个元素")
-            processed_msg['message'] = process_message_items(
-                msg['message'], download_tasks
+            processed_messages.append(
+                format_chat_message(msg, download_tasks)
             )
-            
-            processed_messages.append(processed_msg)
         
         # 将处理后的数据保存到文件
         logger.info(f"保存处理后的数据到文件: {chat_uuid}.json")
